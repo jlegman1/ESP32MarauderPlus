@@ -4694,6 +4694,7 @@ void MenuFunctions::beginAttackPlan(const char* name, uint8_t scan_mode,
   attack_plan_color = color;
   attack_target_kind = target_kind;
   attack_target_mode = AttackTargetMode::NONE;
+  attack_picker_note = "";
 
   if (target_kind == AttackTargetKind::DEAUTH_SCOPE ||
       target_kind == AttackTargetKind::STATION_SCOPE) {
@@ -4708,6 +4709,15 @@ void MenuFunctions::beginAttackPlan(const char* name, uint8_t scan_mode,
     }
     buildAttackStationApPicker();
   } else if (target_kind == AttackTargetKind::ACCESS_POINTS) {
+    if (scan_mode == WIFI_ATTACK_DRAGONBLOOD) {
+      extern LinkedList<AccessPoint>* access_points;
+      for (int i = 0; i < access_points->size(); ++i) {
+        AccessPoint ap = access_points->get(i);
+        if (!ap.selected) continue;
+        ap.selected = false;
+        access_points->set(i, ap);
+      }
+    }
     buildAttackApPicker();
   } else if (target_kind == AttackTargetKind::SSIDS) {
     buildAttackSsidPicker();
@@ -4764,6 +4774,7 @@ void MenuFunctions::buildAttackModeMenu() {
 
 void MenuFunctions::buildAttackApPicker() {
   extern LinkedList<AccessPoint>* access_points;
+  const bool dragonblood = attack_plan_scan_mode == WIFI_ATTACK_DRAGONBLOOD;
   attackTargetMenu.list->clear();
   attackTargetMenu.parentMenu = (attack_target_mode == AttackTargetMode::BROADCAST)
       ? &attackModeMenu : &wifiAttackMenu;
@@ -4773,10 +4784,20 @@ void MenuFunctions::buildAttackApPicker() {
   this->addNodes(&attackTargetMenu, "Review / Continue", TFTGREEN, ATTACKS, [this]() {
     buildAttackReviewMenu();
   });
+  if (dragonblood) {
+    const String note = attack_picker_note.length()
+        ? attack_picker_note
+        : String("Needs WPA3 transition AP");
+    this->addNodes(&attackTargetMenu, note.c_str(),
+                   attack_picker_note.length() ? TFTRED : TFTORANGE, 255, []() {});
+  }
   this->addNodes(&attackTargetMenu, "Select All", TFTGREEN, KEYBOARD_ICO, [this]() {
     extern LinkedList<AccessPoint>* access_points;
+    const bool skip_inapplicable = attack_plan_scan_mode == WIFI_ATTACK_DRAGONBLOOD;
     for (int i = 0; i < access_points->size(); ++i) {
-      AccessPoint ap = access_points->get(i); ap.selected = true; access_points->set(i, ap);
+      AccessPoint ap = access_points->get(i);
+      if (skip_inapplicable && !marauder::dragonbloodApplicable(ap.rsn)) continue;
+      ap.selected = true; access_points->set(i, ap);
     }
     buildAttackApPicker();
   });
@@ -4792,20 +4813,42 @@ void MenuFunctions::buildAttackApPicker() {
   for (int i = 0; i < access_points->size(); ++i) {
     const AccessPoint& ap = access_points->get(i);
     const marauder::DeauthViability viability = marauder::deauthViability(ap.rsn);
+    const bool applicable = marauder::dragonbloodApplicable(ap.rsn);
+    const char* refusal = nullptr;
+    if (dragonblood && !applicable) {
+      refusal = (marauder::classify(ap.rsn) != marauder::SecurityClass::Wpa3Transition)
+          ? "not transition mode" : "PMF required";
+    }
+
     String label = ap.essid.length()
         ? screenName(ap.essid)
         : screenMac(macToString(ap.bssid));
-    // Name is capped so the two badges behind it still fit a 240px row.
+    // Name is capped so the badge behind it still fits a 240px row.
     if (label.length() > 20) label = label.substring(0, 20);
     label += ' ';
-    label += marauder::viabilityLabel(viability);
-    if (ap.rsn.valid) {
-      label += ' ';
-      label += marauder::pmfLabel(ap.rsn.pmf);
+    if (refusal != nullptr) {
+      label += refusal;
+    } else {
+      label += marauder::viabilityLabel(viability);
+      if (ap.rsn.valid) {
+        label += ' ';
+        label += marauder::pmfLabel(ap.rsn.pmf);
+      }
     }
+
     this->addNodes(&attackTargetMenu, label.c_str(),
-                   ap.rsn.valid ? viabilityToMenuColor(viability) : TFTCYAN, 255, [this, i]() {
+                   refusal != nullptr ? TFTDARKGREY
+                                      : (ap.rsn.valid ? viabilityToMenuColor(viability) : TFTCYAN),
+                   255,
+                   [this, i, applicable, refusal]() {
       extern LinkedList<AccessPoint>* access_points;
+      if (refusal != nullptr || !applicable) {
+        // Refuse the tap and say why instead of selecting a dead target.
+        attack_picker_note = String(screenName(access_points->get(i).essid)) + ": " +
+                             (refusal ? refusal : "not transition mode");
+        buildAttackApPicker();
+        return;
+      }
       AccessPoint ap = access_points->get(i); ap.selected = !ap.selected; access_points->set(i, ap);
       buildAttackApPicker();
     }, ap.selected);
@@ -4973,6 +5016,18 @@ void MenuFunctions::buildAttackReviewMenu() {
   } else if (attack_target_kind == AttackTargetKind::ACCESS_POINTS) {
     scope_line = "Access Points: " + String(selectedAttackApCount());
     valid = selectedAttackApCount() > 0;
+    if (attack_plan_scan_mode == WIFI_ATTACK_DRAGONBLOOD) {
+      extern LinkedList<AccessPoint>* access_points;
+      int applicable = 0;
+      for (int i = 0; i < access_points->size(); ++i) {
+        const AccessPoint ap = access_points->get(i);
+        if (ap.selected && marauder::dragonbloodApplicable(ap.rsn)) applicable++;
+      }
+      scope_line = "Applicable: " + String(applicable) + " / " + String(selectedAttackApCount());
+      valid = applicable > 0 && applicable == selectedAttackApCount();
+      if (selectedAttackApCount() > applicable)
+        this->addNodes(&attackReviewMenu, "Inapplicable APs selected", TFTORANGE, 255, []() {});
+    }
     this->addNodes(&attackReviewMenu, "Add Another AP", TFTGREEN, WIFI, [this]() {
       buildAttackApPicker();
     });
@@ -4996,6 +5051,27 @@ void MenuFunctions::buildAttackReviewMenu() {
 }
 
 void MenuFunctions::startAttackPlan() {
+  if (attack_plan_scan_mode == WIFI_ATTACK_DRAGONBLOOD) {
+    // Never start the loop on an AP the classifier says cannot work.
+    extern LinkedList<AccessPoint>* access_points;
+    int applicable = 0;
+    for (int i = 0; i < access_points->size(); ++i) {
+      AccessPoint ap = access_points->get(i);
+      if (!ap.selected) continue;
+      if (!marauder::dragonbloodApplicable(ap.rsn)) {
+        ap.selected = false;
+        access_points->set(i, ap);
+        continue;
+      }
+      applicable++;
+    }
+    if (applicable == 0) {
+      attack_picker_note = "No applicable AP selected";
+      buildAttackApPicker();
+      return;
+    }
+  }
+
   wifi_scan_obj.guided_attack_profile =
       attack_target_kind == AttackTargetKind::DEAUTH_SCOPE ||
       attack_target_kind == AttackTargetKind::STATION_SCOPE;
@@ -5417,6 +5493,10 @@ void MenuFunctions::buildLazyMenu(Menu* menu)
       });
       this->addNodes(menu, "SAE Commit Flood", TFTLIME, EAPOL, [this]() {
         beginAttackPlan("SAE Commit Flood", WIFI_ATTACK_SAE_COMMIT, TFT_GREEN,
+                        AttackTargetKind::ACCESS_POINTS);
+      });
+      this->addNodes(menu, "Dragonblood", TFTRED, EAPOL, [this]() {
+        beginAttackPlan("Dragonblood", WIFI_ATTACK_DRAGONBLOOD, TFT_MAGENTA,
                         AttackTargetKind::ACCESS_POINTS);
       });
       this->addNodes(menu, "Channel Switch", TFTORANGE, BEACON_LIST, [this]() {

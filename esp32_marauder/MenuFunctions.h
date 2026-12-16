@@ -379,6 +379,7 @@ class MenuFunctions
     uint16_t attack_plan_color = TFT_RED;
     AttackTargetKind attack_target_kind = AttackTargetKind::NONE;
     AttackTargetMode attack_target_mode = AttackTargetMode::NONE;
+    String attack_picker_note;
     uint16_t attack_active_ap_index = 0;
     void releaseLazyMenu(Menu* menu);
     Menu* lazy_menu_release_pending = nullptr;

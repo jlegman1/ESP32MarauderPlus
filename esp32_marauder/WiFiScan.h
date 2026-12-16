@@ -174,6 +174,7 @@
 #define WIFI_ATTACK_SAE_COMMIT 78
 #define WIFI_ATTACK_CSA 79
 #define WIFI_ATTACK_QUIET 80
+#define WIFI_ATTACK_DRAGONBLOOD 90
 #define BT_SCAN_RAYBAN 81
 #define BT_ATTACK_APPLE_JUICE 82
 #define WIFI_SCAN_DISPLAY_AP_INFO 83
@@ -452,6 +453,31 @@ class WiFiScan
     #endif
 
     int current_act_len = 0;
+
+    // Dragonblood run state. Single selected AP, no station tracking: the kick
+    // sequence is broadcast, so only the target AP and counters are needed.
+    bool dragonblood_active = false;
+    bool dragonblood_pcap_open = false;
+    uint8_t dragonblood_bssid[6] = {};
+    uint8_t dragonblood_channel = 1;
+    uint8_t dragonblood_restore_channel = 1;
+    int dragonblood_ap_index = -1;
+    uint32_t dragonblood_started_ms = 0;
+    uint32_t dragonblood_last_kick_ms = 0;
+    uint32_t dragonblood_last_render_ms = 0;
+    uint32_t dragonblood_deauths = 0;
+    uint32_t dragonblood_commits = 0;
+    uint32_t dragonblood_eapol_total = 0;
+    String dragonblood_ssid = "";
+    String dragonblood_pcap_name = "";
+    static constexpr uint8_t DRAGONBLOOD_CLIENT_MAX = 8;
+    static constexpr uint32_t DRAGONBLOOD_TIMEOUT_MS = 60000;
+    struct DragonbloodClient {
+      uint8_t mac[6] = {};
+      uint16_t eapol = 0;
+    };
+    DragonbloodClient dragonblood_clients[DRAGONBLOOD_CLIENT_MAX] = {};
+    uint8_t dragonblood_client_count = 0;
 
     uint32_t chanActTime = 0;
 
@@ -845,6 +871,10 @@ class WiFiScan
     void executeBLESpam(EBLEPayloadType type);
     void startWardriverWiFi();
     void saeAttackLoop(uint32_t currentTime);
+    void RunDragonbloodScan(uint8_t scan_mode, uint16_t color);
+    void dragonbloodLoop(uint32_t currentTime);
+    void finishDragonblood(bool timed_out, bool restart = true);
+    void noteDragonbloodEapol(const char* client_mac);
     void processPwnagotchiBeacon(const uint8_t* frame, int length);
 
     void startWiFiAttacks(uint8_t scan_mode, uint16_t color, const char* title_string);
