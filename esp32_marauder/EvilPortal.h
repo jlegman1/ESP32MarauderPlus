@@ -10,6 +10,7 @@
 
 #include "configs.h"
 #include "settings.h"
+#include "DragonbloodClassify.h"
 #ifdef HAS_SCREEN
   #include "Display.h"
   #include <LinkedList.h>
@@ -60,6 +61,7 @@ struct AccessPoint {
   LinkedList<uint16_t>* stations;
   uint16_t packets;
   uint8_t sec;
+  marauder::RsnInfo rsn;
   bool wps;
   String man;
   bool has_msg_1;

@@ -7,6 +7,7 @@
 #include <WiFi.h>
 
 #include "configs.h"
+#include "DragonbloodClassify.h"
 #include "IPv4Range.h"
 #include "MarauderMacAddress.h"
 
@@ -271,6 +272,16 @@ inline static uint8_t rssiToMenuColor(int rssi) {
     return TFTORANGE;
   } else {
     return TFTRED;
+  }
+}
+
+// Green only where an unprotected deauth is accepted, amber where the attacker
+// must catch a station mid-association, grey where PMF requires a window.
+inline static uint8_t viabilityToMenuColor(marauder::DeauthViability viability) {
+  switch (viability) {
+    case marauder::DeauthViability::Direct:     return TFTGREEN;
+    case marauder::DeauthViability::WindowOnly: return TFTORANGE;
+    default:                                    return TFTLIGHTGREY;
   }
 }
 

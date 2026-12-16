@@ -10,6 +10,7 @@
 #include "RemoteIdDecoder.h"
 #include "WigleFormat.h"
 #include "BeaconFrame.h"
+#include "DragonbloodClassify.h"
 
 #include <ArduinoJson.h>
 #include <algorithm>
@@ -828,6 +829,7 @@ class WiFiScan
     String extractManufacturer(const uint8_t* payload, size_t payload_len);
     int checkMatchAP(char addr[], bool update_ap = true);
     uint8_t getSecurityType(const uint8_t* beacon, uint16_t len);
+    void captureRsnInfo(const uint8_t* frame, uint16_t len, marauder::RsnInfo& out);
     void addAnalyzerValue(int16_t value, int rssi_avg, int16_t target_array[], int array_size);
     bool mac_cmp(struct mac_addr addr1, struct mac_addr addr2);
     bool mac_cmp(uint8_t addr1[6], uint8_t addr2[6]);

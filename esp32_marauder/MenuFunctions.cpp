@@ -4790,14 +4790,25 @@ void MenuFunctions::buildAttackApPicker() {
   if (access_points->size() == 0)
     this->addNodes(&attackTargetMenu, "No APs - run AP scan", TFTORANGE, 255, []() {});
   for (int i = 0; i < access_points->size(); ++i) {
-    const String label = access_points->get(i).essid.length()
-        ? screenName(access_points->get(i).essid)
-        : screenMac(macToString(access_points->get(i).bssid));
-    this->addNodes(&attackTargetMenu, label.c_str(), TFTCYAN, 255, [this, i]() {
+    const AccessPoint& ap = access_points->get(i);
+    const marauder::DeauthViability viability = marauder::deauthViability(ap.rsn);
+    String label = ap.essid.length()
+        ? screenName(ap.essid)
+        : screenMac(macToString(ap.bssid));
+    // Name is capped so the two badges behind it still fit a 240px row.
+    if (label.length() > 20) label = label.substring(0, 20);
+    label += ' ';
+    label += marauder::viabilityLabel(viability);
+    if (ap.rsn.valid) {
+      label += ' ';
+      label += marauder::pmfLabel(ap.rsn.pmf);
+    }
+    this->addNodes(&attackTargetMenu, label.c_str(),
+                   ap.rsn.valid ? viabilityToMenuColor(viability) : TFTCYAN, 255, [this, i]() {
       extern LinkedList<AccessPoint>* access_points;
       AccessPoint ap = access_points->get(i); ap.selected = !ap.selected; access_points->set(i, ap);
       buildAttackApPicker();
-    }, access_points->get(i).selected);
+    }, ap.selected);
   }
   this->changeMenu(&attackTargetMenu, true);
 }

@@ -4915,6 +4915,8 @@ void WiFiScan::RunAPInfo(uint16_t index, bool do_display) {
     Serial.println(F("FALSE"));
   
   uint8_t sec = access_point.sec;
+  const marauder::SecurityClass rsn_class = marauder::classify(access_point.rsn);
+  const marauder::DeauthViability rsn_viability = marauder::deauthViability(access_point.rsn);
   //bool wps = access_points->get(index).wps;
 
   Serial.print(F("Security: "));
@@ -4930,6 +4932,10 @@ void WiFiScan::RunAPInfo(uint16_t index, bool do_display) {
     case WIFI_SECURITY_WAPI:             Serial.println(F("WAPI")); break;
     default:                             Serial.println(F("Unknown")); break;
   }
+
+  Serial.println("      RSN: " + (String)marauder::securityLabel(rsn_class) + " " +
+                 (String)marauder::pmfLabel(access_point.rsn.pmf) + " " +
+                 (String)marauder::viabilityLabel(rsn_viability));
 
   #ifdef HAS_SCREEN
     if (do_display) {
@@ -4959,6 +4965,19 @@ void WiFiScan::RunAPInfo(uint16_t index, bool do_display) {
         case WIFI_SECURITY_WAPI:             display_obj.tft.println(F("WAPI")); break;
         default:                             display_obj.tft.println(F("Unknown")); break;
       }
+
+      display_obj.tft.print(F("      RSN: "));
+      display_obj.tft.print(marauder::securityLabel(rsn_class));
+      display_obj.tft.print(' ');
+      display_obj.tft.println(marauder::pmfLabel(access_point.rsn.pmf));
+
+      display_obj.tft.setTextColor(
+          rsn_viability == marauder::DeauthViability::Direct     ? TFT_GREEN :
+          rsn_viability == marauder::DeauthViability::WindowOnly ? TFT_ORANGE :
+                                                                   TFT_LIGHTGREY,
+          TFT_BLACK);
+      display_obj.tft.println(String("   Deauth: ") + marauder::viabilityLabel(rsn_viability));
+      display_obj.tft.setTextColor(TFT_WHITE, TFT_BLACK);
     }
   #endif
 }
@@ -7569,6 +7588,13 @@ void WiFiScan::apSnifferCallbackFull(void* buf, wifi_promiscuous_pkt_type_t type
           access_point.man = man;
           access_points->set(index, access_point);
         }
+        marauder::RsnInfo rsn_info;
+        wifi_scan_obj.captureRsnInfo(snifferPacket->payload, (uint16_t)len, rsn_info);
+        if (rsn_info.valid) {
+          access_point.rsn = rsn_info;
+          access_point.sec = wifi_scan_obj.getSecurityType(snifferPacket->payload, len);
+          access_points->set(index, access_point);
+        }
       }
       //}
     }
@@ -7578,6 +7604,8 @@ void WiFiScan::apSnifferCallbackFull(void* buf, wifi_promiscuous_pkt_type_t type
     {
       // Get security info
       uint8_t security_type = wifi_scan_obj.getSecurityType(snifferPacket->payload, len);
+      marauder::RsnInfo rsn_info;
+      wifi_scan_obj.captureRsnInfo(snifferPacket->payload, (uint16_t)len, rsn_info);
       
       #ifdef HAS_SCREEN
         if (!wps)
@@ -7593,6 +7621,10 @@ void WiFiScan::apSnifferCallbackFull(void* buf, wifi_promiscuous_pkt_type_t type
         access_point.rssi = snifferPacket->rx_ctrl.rssi;
         access_point.channel = snifferPacket->rx_ctrl.channel;
         access_point.last_seen_ms = millis();
+        if (rsn_info.valid) {
+          access_point.rsn = rsn_info;
+          access_point.sec = security_type;
+        }
         access_points->set(in_list, access_point);
         recon_obj.queueRepeat('A', &snifferPacket->payload[10],
                               snifferPacket->rx_ctrl.rssi,
@@ -7685,6 +7717,7 @@ void WiFiScan::apSnifferCallbackFull(void* buf, wifi_promiscuous_pkt_type_t type
           ap.rssi = snifferPacket->rx_ctrl.rssi;
 
           ap.sec = security_type;
+          ap.rsn = rsn_info;
 
           ap.wps = wps;
 
@@ -7912,8 +7945,47 @@ void WiFiScan::apSnifferCallbackFull(void* buf, wifi_promiscuous_pkt_type_t type
   return false;
 }*/
 
+// Beacon and probe response bodies share the same 12 fixed bytes after the MAC
+// header, so the tagged element blob starts 36 bytes in for both. Anything
+// shorter than that carries no elements worth reading.
+void WiFiScan::captureRsnInfo(const uint8_t* frame, uint16_t len,
+                              marauder::RsnInfo& out) {
+  out = marauder::RsnInfo();
+  if (frame == nullptr || len <= 36) return;
+
+  const uint8_t* ies = frame + 36;
+  const size_t ies_len = (size_t)(len - 36);
+  const uint8_t* rsn = nullptr;
+  size_t rsn_len = 0;
+
+  if (!marauder::findRsnElement(ies, ies_len, &rsn, &rsn_len)) return;
+
+  marauder::parseRsnElement(rsn, rsn_len, out);
+}
+
 uint8_t WiFiScan::getSecurityType(const uint8_t* beacon, uint16_t len) {
   if (len < 36) return WIFI_SECURITY_OPEN;
+
+  // The classifier reads the RSN element once, so the security answer and the
+  // stored PMF state can never disagree. Unknown classes fall through to the
+  // older per-element walk, which still covers WPA, WAPI and FILS variants.
+  marauder::RsnInfo rsn_info;
+  this->captureRsnInfo(beacon, len, rsn_info);
+
+  if (rsn_info.valid) {
+    switch (marauder::classify(rsn_info)) {
+      case marauder::SecurityClass::Open:           return WIFI_SECURITY_OPEN;
+      case marauder::SecurityClass::Wep:            return WIFI_SECURITY_WEP;
+      case marauder::SecurityClass::Wpa2Only:       return WIFI_SECURITY_WPA2;
+      case marauder::SecurityClass::Wpa3Transition: return WIFI_SECURITY_WPA3;
+      case marauder::SecurityClass::Wpa3Only:       return WIFI_SECURITY_WPA3;
+      case marauder::SecurityClass::Owe:            return WIFI_SECURITY_WPA3;
+      case marauder::SecurityClass::Enterprise:
+        return rsn_info.has_sae ? WIFI_SECURITY_WPA3_ENTERPRISE
+                                : WIFI_SECURITY_WPA2_ENTERPRISE;
+      default: break;
+    }
+  }
 
     const uint8_t* frame = beacon;
     const uint8_t* ies = beacon + 36; // Tagged parameters start after fixed 802.11 header
@@ -10709,6 +10781,8 @@ void WiFiScan::eapolSnifferCallback(void* buf, wifi_promiscuous_pkt_type_t type)
           essid = bssid;
 
         uint8_t security_type = wifi_scan_obj.getSecurityType(snifferPacket->payload, len);
+        marauder::RsnInfo rsn_info;
+        wifi_scan_obj.captureRsnInfo(snifferPacket->payload, (uint16_t)len, rsn_info);
 
         AccessPoint ap;
         ap.essid = essid;
@@ -10728,6 +10802,7 @@ void WiFiScan::eapolSnifferCallback(void* buf, wifi_promiscuous_pkt_type_t type)
         ap.beacon[0] = snifferPacket->payload[34];
         ap.beacon[1] = snifferPacket->payload[35];
         ap.sec = security_type;
+        ap.rsn = rsn_info;
         ap.wps = false;
         ap.packets = 0;
         if (!marauder::memoryGuardedAdd(access_points, ap))
