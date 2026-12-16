@@ -6830,6 +6830,7 @@ void WiFiScan::displayAPStats() {
 void WiFiScan::displayWardriveStats() {
   #ifdef HAS_SCREEN
     #ifdef HAS_GPS
+      uint8_t line_count = 0;
       display_obj.tft.fillRect(0,
                               (STATUS_BAR_WIDTH * 2) + 1 + EXT_BUTTON_WIDTH,
                               TFT_WIDTH,
@@ -8846,6 +8847,7 @@ void WiFiScan::saeAttackLoop(uint32_t currentTime) {
     if (currentTime - this->last_ui_update >= 1000) {
       this->last_ui_update = millis();
 
+      uint8_t line_count = 0;
       display_obj.tft.fillRect(0,
                               (STATUS_BAR_WIDTH * 2) + 1 + EXT_BUTTON_WIDTH,
                               TFT_WIDTH,
@@ -9004,11 +9006,33 @@ bool WiFiScan::sendSAECommitFrame(uint8_t* targ_addr, uint8_t* src_addr) {
 // Dragonblood: deauth a transition-mode AP and break its SAE exchange with
 // forged commits until a client falls back to WPA2 and a 4-way handshake shows
 // up in the pcap. Everything rides the SAE commit builder and EAPOL sniffer.
+
+// Parses a colon separated MAC without allocating a String.
+static bool parseMacString(const char* text, uint8_t mac[6]) {
+  const char* cursor = text;
+  for (uint8_t i = 0; i < 6; i++) {
+    while (*cursor && !isxdigit((unsigned char)*cursor)) cursor++;
+    if (!isxdigit((unsigned char)cursor[0]) || !isxdigit((unsigned char)cursor[1]))
+      return false;
+
+    uint8_t value = 0;
+    for (uint8_t nibble = 0; nibble < 2; nibble++) {
+      const char digit = *cursor++;
+      value <<= 4;
+      if (digit >= '0' && digit <= '9') value |= (uint8_t)(digit - '0');
+      else if (digit >= 'a' && digit <= 'f') value |= (uint8_t)(digit - 'a' + 10);
+      else value |= (uint8_t)(digit - 'A' + 10);
+    }
+    mac[i] = value;
+  }
+  return true;
+}
+
 void WiFiScan::noteDragonbloodEapol(const char* client_mac) {
   if (!dragonblood_active) return;
 
   uint8_t mac[6];
-  convertMacStringToUint8(String(client_mac), mac);
+  if (!parseMacString(client_mac, mac)) return;
 
   dragonblood_eapol_total++;
 
@@ -9096,13 +9120,18 @@ void WiFiScan::RunDragonbloodScan(uint8_t scan_mode, uint16_t color) {
 void WiFiScan::dragonbloodLoop(uint32_t currentTime) {
   if (!dragonblood_active) return;
 
-  // The AP list can be rebuilt under us; re-resolve the target by BSSID.
-  if (dragonblood_ap_index >= 0) {
-    if (dragonblood_ap_index >= access_points->size()) {
-      dragonblood_ap_index = -1;
-    } else {
-      const AccessPoint ap = access_points->get(dragonblood_ap_index);
-      if (!mac_cmp(ap.bssid, dragonblood_bssid)) dragonblood_ap_index = -1;
+  // The AP list can be rebuilt under us. Re-resolve the target by BSSID so the
+  // completion check stays attached to the right entry; if the AP is gone the
+  // cached BSSID keeps the kicks going.
+  if ((dragonblood_ap_index < 0) ||
+      (dragonblood_ap_index >= access_points->size()) ||
+      (!mac_cmp(access_points->get(dragonblood_ap_index).bssid, dragonblood_bssid))) {
+    dragonblood_ap_index = -1;
+    for (int i = 0; i < access_points->size(); i++) {
+      if (mac_cmp(access_points->get(i).bssid, dragonblood_bssid)) {
+        dragonblood_ap_index = i;
+        break;
+      }
     }
   }
 
